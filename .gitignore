@@ -1,0 +1,6 @@
+__pycache__/
+study_assistant.log
+conversation_history.json
+session_summary.json
+study_notes.json
+config.json
