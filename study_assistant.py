@@ -19,7 +19,7 @@ class StudyAssistant:
     conversation management, and study features.
     """
     
-    def __init__(self, model_name: str = "llama2:latest", gui_mode: bool = False):
+    def __init__(self, model_name: str = "phi3", gui_mode: bool = False):
         """
         Initialize the Study Assistant with Ollama integration.
         
