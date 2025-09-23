@@ -9,6 +9,7 @@ from tkinter import ttk, scrolledtext, messagebox, filedialog
 import threading
 import time
 from study_assistant import StudyAssistant
+import queue
 
 class StudyAssistantGUI:
     """Clean GUI version of the Study Assistant AI."""
@@ -242,7 +243,7 @@ class StudyAssistantGUI:
         try:
             import ollama
             models = ollama.list()
-            available_models = [model.model for model in models.models]
+            available_models = [model['model'] for model in models['models']]
             self.model_combo['values'] = available_models
             if available_models and self.assistant.model_name not in available_models:
                 self.assistant.model_name = available_models[0]
@@ -277,15 +278,21 @@ class StudyAssistantGUI:
         # Show typing indicator
         self.show_typing_indicator()
         
+        # Create a queue for communication
+        self.response_queue = queue.Queue()
+        
         # Process in a separate thread
         thread = threading.Thread(target=self.process_query_thread, args=(user_input,))
         thread.daemon = True
         thread.start()
+        
+        # Start processing the queue
+        self.process_queue()
     
     def show_typing_indicator(self):
         """Show typing indicator in chat."""
         self.chat_display.config(state=tk.NORMAL)
-        self.chat_display.insert(tk.END, "🤖 Assistant is typing...", "typing")
+        self.chat_display.insert(tk.END, "🤖 Assistant is typing...\n", ("typing", "typing_indicator"))
         self.chat_display.see(tk.END)
         self.chat_display.config(state=tk.DISABLED)
         
@@ -297,49 +304,56 @@ class StudyAssistantGUI:
     def hide_typing_indicator(self):
         """Hide typing indicator."""
         self.chat_display.config(state=tk.NORMAL)
-        # Remove the last line (typing indicator)
-        lines = self.chat_display.get("1.0", tk.END).split('\n')
-        if "🤖 Assistant is typing" in lines[-2]:
-            # Get the line number of the typing indicator
-            line_count = int(self.chat_display.index(tk.END).split('.')[0]) - 1
-            self.chat_display.delete(f"{line_count}.0", tk.END)
+        self.chat_display.tag_delete("typing_indicator")
         self.chat_display.config(state=tk.DISABLED)
     
     def process_query_thread(self, user_input):
-        """Process query in a separate thread."""
+        """Process query in a separate thread and stream results."""
         try:
-            # Show animated typing
-            self.animate_typing()
-            
-            # Get response from assistant
-            response = self.assistant.process_query(user_input)
-            
-            # Hide typing indicator and show response
-            self.root.after(0, self.hide_typing_indicator)
-            self.root.after(0, self.display_response, response)
-            
+            # Get response stream from assistant
+            for chunk in self.assistant.process_query_stream(user_input):
+                self.response_queue.put(chunk)
         except Exception as e:
-            self.root.after(0, self.hide_typing_indicator)
-            self.root.after(0, self.show_error, f"Error processing query: {e}")
+            self.response_queue.put(f"Error: {e}")
         finally:
-            self.root.after(0, self.reset_ui_state)
-    
-    def animate_typing(self):
-        """Animate typing indicator."""
-        dots = ["", ".", "..", "..."]
-        for i in range(2):  # Animate for 2 cycles
-            for dot in dots:
-                self.root.after(i * 1000 + len(dot) * 200, 
-                               lambda d=dot: self.update_typing_indicator(d))
-    
-    def update_typing_indicator(self, dots):
-        """Update typing indicator with dots."""
-        self.typing_var.set(f"💭 AI is thinking{dots}")
-    
-    def display_response(self, response):
-        """Display AI response in chat."""
-        self.add_to_chat(response, "assistant")
-        self.refresh_notes()
+            # Signal that the stream is complete
+            self.response_queue.put(None)
+
+    def process_queue(self):
+        """Process the response queue to update the GUI."""
+        try:
+            chunk = self.response_queue.get_nowait()
+            if chunk is None:
+                # End of stream
+                self.reset_ui_state()
+                self.refresh_notes()
+                # Add a newline after the response
+                self.chat_display.config(state=tk.NORMAL)
+                self.chat_display.insert(tk.END, "\n\n")
+                self.chat_display.config(state=tk.DISABLED)
+                return
+
+            # First chunk, hide the "typing..." message
+            if self.typing_var.get():
+                self.hide_typing_indicator()
+                self.add_to_chat("", "assistant_stream_start")
+                self.typing_var.set("") # Clear the typing var
+
+            self.update_chat_stream(chunk)
+
+            # Schedule the next check
+            self.root.after(50, self.process_queue)
+
+        except queue.Empty:
+            # If the queue is empty, check again later
+            self.root.after(50, self.process_queue)
+
+    def update_chat_stream(self, chunk):
+        """Update the chat display with a new chunk of text."""
+        self.chat_display.config(state=tk.NORMAL)
+        self.chat_display.insert(tk.END, chunk)
+        self.chat_display.see(tk.END)
+        self.chat_display.config(state=tk.DISABLED)
     
     def reset_ui_state(self):
         """Reset UI state after processing."""
@@ -359,6 +373,8 @@ class StudyAssistantGUI:
             self.chat_display.insert(tk.END, f"👤 You: {message}\n\n", "user")
         elif sender == "assistant":
             self.chat_display.insert(tk.END, f"🤖 Assistant: {message}\n\n", "assistant")
+        elif sender == "assistant_stream_start":
+            self.chat_display.insert(tk.END, "🤖 Assistant: ", "assistant")
         else:
             self.chat_display.insert(tk.END, f"{message}\n\n", "system")
         
@@ -438,7 +454,7 @@ class StudyAssistantGUI:
         
         notes = self.assistant.get_notes()
         if notes:
-            for note in notes[-6:]:  # Show last 6 notes
+            for note in notes[-6:]:
                 timestamp = note['timestamp'][:16]
                 self.notes_display.insert(tk.END, f"📌 [{note['topic']}] {timestamp}\n")
                 self.notes_display.insert(tk.END, f"{note['content'][:30]}...\n\n")

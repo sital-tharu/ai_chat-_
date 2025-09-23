@@ -60,7 +60,7 @@ class StudyAssistant:
         try:
             # Test connection to Ollama
             models = ollama.list()
-            available_models = [model.model for model in models.models]
+            available_models = [model['model'] for model in models['models']]
             
             if self.model_name not in available_models:
                 self.logger.warning(f"Model '{self.model_name}' not found. Available models: {available_models}")
@@ -101,18 +101,27 @@ class StudyAssistant:
             if not self.gui_mode:
                 print("🤔 Thinking...", end="", flush=True)
             
-            # Send query to Ollama
-            response = ollama.chat(
+            # Send query to Ollama with streaming
+            response_stream = ollama.chat(
                 model=self.model_name,
-                messages=context + [{"role": "user", "content": user_input}]
+                messages=context + [{"role": "user", "content": user_input}],
+                stream=True
             )
             
             # Clear thinking indicator (only in CLI mode)
             if not self.gui_mode:
                 print("\r" + " " * 20 + "\r", end="", flush=True)
             
-            ai_response = response['message']['content']
-            
+            ai_response = ""
+            if not self.gui_mode:
+                print("\n🤖 Study Assistant Response:\n" + "=" * 50 + "\n")
+
+            for chunk in response_stream:
+                chunk_content = chunk['message']['content']
+                ai_response += chunk_content
+                if not self.gui_mode:
+                    print(chunk_content, end="", flush=True)
+
             # Add AI response to conversation history
             self.conversation_history.append({
                 "role": "assistant",
@@ -124,16 +133,69 @@ class StudyAssistant:
             self.extract_topics(user_input)
             
             # Format and enhance response
-            formatted_response = self.format_response(ai_response, user_input)
+            # With streaming, the response is already printed. 
+            # We can return a summary or just an empty string.
+            # For now, let's just return the footer.
             
-            return formatted_response
-            
+            if not self.gui_mode:
+                return "\n\n" + "=" * 50 + f"\n💡 Tip: Ask follow-up questions or use '/help' for more commands"
+            else:
+                return ai_response
+
         except Exception as e:
             # Clear thinking indicator on error
             print("\r" + " " * 20 + "\r", end="", flush=True)
             self.logger.error(f"Error processing query: {e}")
             return f"I apologize, but I encountered an error processing your question: {e}\nPlease try again or check if Ollama is running properly."
     
+    def process_query_stream(self, user_input: str):
+        """
+        Process user query and stream the AI response.
+        
+        Args:
+            user_input (str): User's question or input
+            
+        Yields:
+            str: Chunks of the AI response
+        """
+        try:
+            # Add user input to conversation history
+            self.conversation_history.append({
+                "role": "user",
+                "content": user_input,
+                "timestamp": datetime.datetime.now().isoformat()
+            })
+            
+            # Prepare context for the model
+            context = self.prepare_context()
+            
+            # Send query to Ollama with streaming
+            response_stream = ollama.chat(
+                model=self.model_name,
+                messages=context + [{"role": "user", "content": user_input}],
+                stream=True
+            )
+            
+            ai_response = ""
+            for chunk in response_stream:
+                chunk_content = chunk['message']['content']
+                ai_response += chunk_content
+                yield chunk_content
+
+            # Add full AI response to conversation history
+            self.conversation_history.append({
+                "role": "assistant",
+                "content": ai_response,
+                "timestamp": datetime.datetime.now().isoformat()
+            })
+            
+            # Extract topics for tracking
+            self.extract_topics(user_input)
+
+        except Exception as e:
+            self.logger.error(f"Error processing query stream: {e}")
+            yield f"I apologize, but I encountered an error: {e}"
+
     def prepare_context(self) -> List[Dict]:
         """
         Prepare conversation context for the model.
